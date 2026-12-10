@@ -467,84 +467,180 @@ def get_audit(job_id: str) -> Any:
 
 
 _SECTION_LABELS = [
-    ("cpu", "CPU"),
-    ("gpu", "GPU"),
-    ("gpu_health", "GPU Health"),
-    ("rocm", "ROCm"),
-    ("network", "Network"),
-    ("bmc", "BMC"),
-    ("platform", "Platform"),
-    ("microbenchmarks", "Microbenchmarks"),
+    ("cpu", "CPU", "\U0001F9EE", "Model, core/thread counts, NUMA layout"),
+    ("gpu", "GPU", "\U0001F5A5️", "Accelerator inventory, topology, peak FLOPS"),
+    ("gpu_health", "GPU Health", "❤️", "ECC/RAS counters, PCIe link, throttling"),
+    ("rocm", "ROCm", "\U0001F9E9", "Driver/runtime stack and library versions"),
+    ("network", "Network", "\U0001F310", "NICs, link speed, RDMA fabric"),
+    ("bmc", "BMC", "\U0001FA9B", "Management controller and firmware info"),
+    ("platform", "Platform", "\U0001F9F1", "BIOS, host NUMA/IOMMU, affinity map"),
+    ("microbenchmarks", "Microbenchmarks", "\U0001F4CA", "GEMM, bandwidth, and collective tests"),
 ]
 
 _SECTION_CHECKBOXES = "\n".join(
-    f'''<label class="check"><input type="checkbox" name="section_{key}" value="1"> {escape(label)}</label>'''
-    for key, label in _SECTION_LABELS
+    f'''<label class="section-card"><input type="checkbox" name="section_{key}" value="1">
+        <span class="section-icon">{icon}</span>
+        <span class="section-text"><span class="section-title">{escape(label)}</span>
+        <span class="section-desc">{escape(desc)}</span></span>
+    </label>'''
+    for key, label, icon, desc in _SECTION_LABELS
 )
 
 _INDEX_HTML = f"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rapido Console</title>
 <style>
-    body {{ font-family: -apple-system, Segoe UI, Roboto, sans-serif; background: #f4f5f7; margin: 0; padding: 24px; color: #1a1a1a; }}
+    :root {{
+        --amd-red: #202124;
+        --amd-red-dark: #000000;
+        --amd-red-soft: #9aa0a6;
+        --bg: #0e0f12;
+        --panel: #16181c;
+        --panel-2: #1b1d22;
+        --panel-border: #2a2d34;
+        --panel-border-2: #383c45;
+        --text: #f1f2f4;
+        --text-2: #c3c7d0;
+        --text-dim: #8d93a0;
+        --good: #0ca30c;
+        --good-ink: #5ccf5c;
+        --good-bg: rgba(12,163,12,.16);
+        --info: #3987e5;
+        --info-ink: #8ab8f2;
+        --info-bg: rgba(57,135,229,.16);
+        --critical: #d03b3b;
+        --critical-ink: #f28b8b;
+        --critical-bg: rgba(208,59,59,.18);
+        --term-bg: #0a0b0d;
+        --term-ink: #d7dae0;
+        --term-host: #6cb6ff;
+        --shadow: 0 1px 2px rgba(0,0,0,.4);
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+        font-family: -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); margin: 0; padding: 0 24px 32px;
+        color: var(--text);
+    }}
     .container {{ max-width: 960px; margin: 0 auto; }}
-    h1 {{ font-size: 1.4rem; margin-bottom: 4px; }}
-    .subtitle {{ color: #666; margin-bottom: 24px; font-size: 0.9rem; }}
-    .card {{ background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 20px; margin-bottom: 20px; }}
-    .card h2 {{ font-size: 1.05rem; margin-top: 0; }}
+    .hero {{
+        position: relative; overflow: hidden; margin: 0 -24px 24px; padding: 32px 24px 28px;
+        background: linear-gradient(135deg, var(--amd-red-dark) 0%, #1a1b1e 55%, var(--bg) 100%);
+        border-bottom: 1px solid var(--panel-border);
+    }}
+    .hero::before {{
+        content: ""; position: absolute; inset: 0; opacity: 0.12; pointer-events: none;
+        background-image:
+            repeating-linear-gradient(0deg, transparent 0 38px, rgba(255,255,255,0.5) 38px 40px),
+            repeating-linear-gradient(90deg, transparent 0 38px, rgba(255,255,255,0.5) 38px 40px);
+    }}
+    .hero-inner {{ position: relative; max-width: 960px; margin: 0 auto; }}
+    .eyebrow {{
+        display: inline-block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; color: var(--amd-red-soft);
+        text-transform: uppercase; margin-bottom: 8px;
+    }}
+    h1 {{ font-size: 1.9rem; margin: 0 0 6px; letter-spacing: -0.01em; }}
+    .subtitle {{ color: var(--text-dim); font-size: 0.95rem; }}
+    .card {{
+        background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px;
+        padding: 20px; margin-bottom: 20px; box-shadow: var(--shadow);
+    }}
+    .card h2 {{ font-size: 1.05rem; margin: 0 0 14px; display: flex; align-items: center; gap: 10px; }}
+    .host-badge {{
+        display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+        border-radius: 50%; background: var(--amd-red); color: #fff; font-size: 0.78rem; font-weight: 700;
+        flex-shrink: 0;
+    }}
     .row {{ display: flex; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }}
-    .row label {{ display: block; font-size: 0.8rem; color: #555; margin-bottom: 3px; }}
+    .row label {{ display: block; font-size: 0.8rem; color: var(--text-dim); margin-bottom: 3px; }}
     .row .field {{ flex: 1; min-width: 160px; }}
     input[type=text], input[type=password], input[type=number] {{
-        width: 100%; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 0.9rem;
+        width: 100%; padding: 8px 10px; border: 1px solid var(--panel-border-2); border-radius: 6px; box-sizing: border-box;
+        font-size: 0.9rem; background: var(--bg); color: var(--text);
     }}
-    .auth-toggle {{ display: flex; gap: 16px; margin-bottom: 8px; font-size: 0.85rem; }}
-    .key-path-hint {{ margin-top: 6px; font-size: 0.78rem; color: #777; display: flex; align-items: center; gap: 6px; }}
-    .key-path-hint input {{ flex: 1; padding: 5px 7px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.85rem; }}
-    .sections {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }}
-    .check {{ font-size: 0.9rem; display: flex; align-items: center; gap: 6px; }}
-    .sub-options {{ margin-top: 8px; padding-left: 4px; font-size: 0.85rem; color: #444; display: none; }}
+    input[type=text]:focus, input[type=password]:focus, input[type=number]:focus {{
+        outline: none; border-color: var(--amd-red);
+    }}
+    .auth-toggle {{ display: flex; gap: 8px; margin-bottom: 12px; font-size: 0.85rem; }}
+    .auth-toggle label {{
+        flex: 1; text-align: center; padding: 8px 10px; border-radius: 999px; border: 1px solid var(--panel-border);
+        cursor: pointer; color: var(--text-dim); transition: background 0.15s, color 0.15s;
+    }}
+    .auth-toggle label.active {{ background: var(--amd-red); border-color: var(--amd-red); color: #fff; }}
+    .auth-toggle input {{ display: none; }}
+    .key-path-hint {{ margin-top: 6px; font-size: 0.78rem; color: var(--text-dim); display: flex; align-items: center; gap: 6px; }}
+    .key-path-hint input {{ flex: 1; padding: 6px 8px; border: 1px solid var(--panel-border); border-radius: 4px; font-size: 0.85rem; }}
+    .sections-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }}
+    .sections-head h2 {{ margin: 0; }}
+    .select-all-link {{ font-size: 0.8rem; color: var(--amd-red-soft); cursor: pointer; text-decoration: none; }}
+    .select-all-link:hover {{ text-decoration: underline; }}
+    .sections {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }}
+    .section-card {{
+        display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--panel-border);
+        border-radius: 8px; cursor: pointer; background: var(--panel-2); transition: border-color 0.15s, background 0.15s;
+    }}
+    .section-card:has(input:checked) {{ border-color: var(--amd-red); background: rgba(223,47,70,.12); }}
+    .section-card input {{ margin-top: 3px; accent-color: var(--amd-red); }}
+    .section-icon {{ font-size: 1.1rem; line-height: 1.3; }}
+    .section-title {{ display: block; font-size: 0.88rem; font-weight: 600; }}
+    .section-desc {{ display: block; font-size: 0.74rem; color: var(--text-dim); margin-top: 2px; line-height: 1.3; }}
+    .check {{ font-size: 0.9rem; display: flex; align-items: center; gap: 6px; color: var(--text); }}
+    .check input {{ accent-color: var(--amd-red); }}
+    .sub-options {{ margin-top: 10px; padding-left: 4px; font-size: 0.85rem; color: var(--text-dim); display: none; }}
     .sub-options.visible {{ display: flex; gap: 16px; }}
-    #host2Block {{ display: none; }}
+    #host2Block {{ display: none; margin-top: 14px; }}
     #host2Block.visible {{ display: block; }}
+    .ai-audit-card {{ display: flex; align-items: flex-start; gap: 10px; }}
+    .ai-audit-card .sparkle {{ font-size: 1.1rem; }}
+    .ai-audit-caption {{ font-size: 0.78rem; color: var(--text-dim); margin-top: 6px; }}
     button.primary {{
-        background: #c0392b; color: #fff; border: none; border-radius: 6px; padding: 10px 22px;
-        font-size: 0.95rem; cursor: pointer;
+        background: var(--amd-red); color: #fff; border: none; border-radius: 999px; padding: 14px 28px;
+        font-size: 1rem; font-weight: 600; cursor: pointer; width: 100%; letter-spacing: 0.01em;
+        transition: background 0.15s;
     }}
-    button.primary:disabled {{ background: #999; cursor: not-allowed; }}
-    #status {{ background: #1e1e1e; color: #d4d4d4; border-radius: 6px; padding: 12px 14px; font-family: Consolas, monospace;
-        font-size: 0.82rem; max-height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; display: none; }}
+    button.primary:hover:not(:disabled) {{ background: var(--amd-red-dark); }}
+    button.primary:disabled {{ background: var(--panel-border-2); cursor: not-allowed; color: var(--text-dim); }}
+    #status {{ background: var(--term-bg); color: var(--term-ink); border: 1px solid var(--panel-border); border-radius: 8px; padding: 12px 14px; font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 0.82rem; max-height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; display: none; margin-top: 16px; }}
     #status .line {{ margin-bottom: 2px; }}
-    #status .host-tag {{ color: #4fc3f7; }}
+    #status .host-tag {{ color: var(--term-host); }}
     #reportLink {{ display: none; margin-top: 14px; }}
-    #reportLink a {{ background: #2e7d32; color: #fff; padding: 9px 18px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; margin-right: 10px; }}
-    #auditAnchor {{ display: none; background: #1565c0 !important; }}
-    .ai-audit-caption {{ font-size: 0.78rem; color: #777; margin-top: 6px; }}
-    #errorBox {{ display: none; background: #fdecea; border-left: 4px solid #c62828; color: #5f1a16; padding: 10px 14px; border-radius: 4px; margin-top: 12px; font-size: 0.88rem; }}
+    #reportLink a {{ background: var(--good); color: #fff; padding: 9px 18px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; margin-right: 10px; }}
+    #auditAnchor {{ display: none; background: var(--info) !important; }}
+    #errorBox {{ display: none; background: var(--critical-bg); border-left: 4px solid var(--critical); color: var(--critical-ink); padding: 10px 14px; border-radius: 4px; margin-top: 12px; font-size: 0.88rem; }}
+    .footer {{ text-align: center; color: var(--text-dim); font-size: 0.78rem; margin-top: 28px; }}
 </style>
 </head>
 <body>
+<div class="hero">
+    <div class="hero-inner">
+        <div class="eyebrow">AMD Instinct</div>
+        <h1>Rapido Console</h1>
+        <div class="subtitle">Collect server info from remote AMD Instinct hosts over SSH and generate an HTML report.</div>
+    </div>
+</div>
 <div class="container">
-    <h1>Rapido Console</h1>
-    <div class="subtitle">Collect server info from remote hosts over SSH and generate an HTML report.</div>
 
     <div class="card">
-        <h2>Host 1</h2>
+        <h2><span class="host-badge">1</span> Host 1</h2>
         {{HOST_BLOCK_1}}
     </div>
 
     <div class="card">
         <label class="check"><input type="checkbox" id="host2Enabled"> Enable second host (for a comparison report)</label>
         <div id="host2Block">
-            <h2>Host 2</h2>
+            <h2><span class="host-badge">2</span> Host 2</h2>
             {{HOST_BLOCK_2}}
         </div>
     </div>
 
     <div class="card">
-        <h2>Sections to collect</h2>
+        <div class="sections-head">
+            <h2>Sections to collect</h2>
+            <a class="select-all-link" id="selectAllLink" onclick="toggleSelectAll()">Select all</a>
+        </div>
         <div class="sections">
             {_SECTION_CHECKBOXES}
         </div>
@@ -555,16 +651,18 @@ _INDEX_HTML = f"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-        <label class="check"><input type="checkbox" id="optionAiAudit"> Generate AI audit summary (uses local Claude CLI)</label>
+        <label class="check ai-audit-card"><input type="checkbox" id="optionAiAudit"> <span class="sparkle">✨</span> Generate AI audit summary (uses local Claude CLI)</label>
         <div class="ai-audit-caption">Requires running <code>claude /login</code> once on this machine beforehand. Adds a narrative summary to the report; failures here don't stop the job.</div>
     </div>
 
     <div class="card">
-        <button class="primary" id="startBtn" onclick="startJob()">Start Collection</button>
+        <button class="primary" id="startBtn" onclick="startJob()">▷ Start collection</button>
         <div id="status"></div>
         <div id="errorBox"></div>
         <div id="reportLink"><a id="reportAnchor" href="#" target="_blank">View report</a> <a id="auditAnchor" href="#" target="_blank">View AI audit summary</a></div>
     </div>
+
+    <div class="footer">Rapido Console &middot; AMD Instinct validation toolkit</div>
 </div>
 
 <script>
@@ -605,12 +703,25 @@ document.querySelectorAll('input[name="host1_auth"], input[name="host2_auth"]').
         const isKey = this.value === 'key';
         document.getElementById(prefix + '_password_field').style.display = isKey ? 'none' : 'block';
         document.getElementById(prefix + '_key_field').style.display = isKey ? 'block' : 'none';
+        document.querySelectorAll('input[name="' + this.name + '"]').forEach(function(r) {{
+            r.closest('label').classList.toggle('active', r.checked);
+        }});
     }});
 }});
 
 document.querySelector('input[name="section_microbenchmarks"]').addEventListener('change', function() {{
     document.getElementById('microSubOptions').classList.toggle('visible', this.checked);
 }});
+
+function toggleSelectAll() {{
+    const boxes = document.querySelectorAll('.sections input[type=checkbox]');
+    const allChecked = Array.from(boxes).every(function(cb) {{ return cb.checked; }});
+    boxes.forEach(function(cb) {{
+        cb.checked = !allChecked;
+        cb.dispatchEvent(new Event('change'));
+    }});
+    document.getElementById('selectAllLink').textContent = allChecked ? 'Select all' : 'Clear all';
+}}
 
 async function buildPayload() {{
     const h1 = await hostBlock('host1');
@@ -727,7 +838,7 @@ def _host_form_html(prefix: str) -> str:
             <div class="field"><label>Username</label><input type="text" id="{prefix}_username" placeholder="root"></div>
         </div>
         <div class="auth-toggle">
-            <label><input type="radio" name="{prefix}_auth" value="password" checked> Password</label>
+            <label class="active"><input type="radio" name="{prefix}_auth" value="password" checked> Password</label>
             <label><input type="radio" name="{prefix}_auth" value="key"> Identity key file</label>
         </div>
         <div class="row" id="{prefix}_password_field">
