@@ -290,7 +290,7 @@ sysfs only - no `sudo`, no prompts, nothing that can hang an unattended run:
 - `_value_to_html(value, comparison_value)`: Recursively converts data structures, preserving comparison context
 
 **Spec Compliance tab**: `_render_spec_compliance()` charts observed results against published AMD datasheet values (computed at report time from the JSON, so older files work too)
-- `rapido_specs.py` holds `GPU_DATASHEET_SPECS` (MI300X, MI325X, MI350X, MI355X: peak TFLOPS per precision, HBM capacity/bandwidth, XGMI and PCIe rates) and `build_spec_compliance()`
+- `rapido_specs.py` holds `GPU_DATASHEET_SPECS` (MI300X, MI325X, MI350X, MI350P, MI355X: peak TFLOPS per precision, HBM capacity/bandwidth, XGMI and PCIe rates) and `build_spec_compliance()`
 - Rows: library GEMM (needs `-m --full`), HBM bandwidth/capacity, pinned host copies, PCIe link training, XGMI link types, P2P and RCCL bandwidth (need `-m -p` / `--full`); benchmarks that were not run show as "not measured"
 - PASS/WARN/FAIL come from `SPEC_THRESHOLDS`, heuristics for a healthy part: peak figures are theoretical and real kernels never reach 100%
 - Datasheet values marked "(verify)" (MI350X/MI355X) were not cross-checked against the PDF; XGMI link rate is unset for them, so those rows show "no published value"

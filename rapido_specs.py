@@ -45,6 +45,17 @@ GPU_DATASHEET_SPECS: Dict[str, Dict[str, Any]] = {
         "xgmi_link_gbps": None, "xgmi_links": 7, "pcie_gbps": 64,
         "source": "AMD Instinct MI350 Series data sheet (verify)",
     },
+    # PCIe card: 128 CUs at 2.2 GHz, no Infinity Fabric between cards (xgmi_links 0), so the
+    # fabric rows are measured against PCIe instead.
+    "MI350P": {
+        "arch": "CDNA 4",
+        "vector": {"FP64": 36.0, "FP32": 72.1},
+        "matrix": {"FP64": 36.0, "FP32": 72.1, "FP16": 1153.4, "BF16": 1153.4,
+                   "FP8": 2306.8, "INT8": 2306.8},
+        "hbm_type": "HBM3E", "hbm_gib": 144, "hbm_gbps": 4000,
+        "xgmi_link_gbps": None, "xgmi_links": 0, "pcie_gbps": 64,
+        "source": "AMD Instinct MI350P product brochure (verify)",
+    },
     "MI355X": {
         "arch": "CDNA 4",
         "vector": {"FP64": 78.6, "FP32": 157.3},
@@ -65,7 +76,7 @@ SPEC_THRESHOLDS: Dict[str, Any] = {
     "capacity": (95.0, 85.0),  # usable HBM after firmware/driver reservations
 }
 
-_SKU_RE = re.compile(r"MI\s?-?(\d{3})\s?([AX])?", re.IGNORECASE)
+_SKU_RE = re.compile(r"MI\s?-?(\d{3})\s?([AXP])?", re.IGNORECASE)
 
 
 def _num(value: Any) -> Optional[float]:
@@ -241,17 +252,38 @@ def build_spec_compliance(gpu_items: List[Any], micro_items: List[Any],
                     if i != j and isinstance(kind, str) and kind:
                         kinds[kind.upper()] = kinds.get(kind.upper(), 0) + 1
         mean_bw = _num(raw.get("mean_gbps"))
-    if kinds:
+    pcie_only = xgmi_links == 0
+    if kinds and not pcie_only:
         total = sum(kinds.values())
         xg = kinds.get("XGMI", 0)
         rows.append(_row("GPU fabric", "GPU pairs linked by XGMI", "pairs", "capacity",
                          float(xg), float(total),
                          "Every GPU pair in an Instinct OAM node should be on Infinity Fabric. "
                          "A PCIe hop means a missing link or a platform/firmware fault."))
-    rows.append(_row("GPU fabric", "P2P bandwidth (per link, one way)", "GB/s", "fabric",
-                     mean_bw, float(link_rate) if link_rate else None,
-                     "Mean of the measured GPU pairs against one XGMI link's one-way rate "
-                     "(datasheet quotes 128 GB/s bidirectional per link).", hint=p2p_hint))
+    if pcie_only:
+        rows.append(_row("GPU fabric", "P2P bandwidth (PCIe, one way)", "GB/s", "fabric",
+                         mean_bw, float(spec["pcie_gbps"]),
+                         "This card has no Infinity Fabric: peers talk over PCIe Gen5 x16 "
+                         "(64 GB/s per direction nominal), often through a host switch.",
+                         hint=p2p_hint))
+    else:
+        rows.append(_row("GPU fabric", "P2P bandwidth (per link, one way)", "GB/s", "fabric",
+                         mean_bw, float(link_rate) if link_rate else None,
+                         "Mean of the measured GPU pairs against one XGMI link's one-way rate "
+                         "(datasheet quotes 128 GB/s bidirectional per link).", hint=p2p_hint))
+    best_rccl = None
+    for raw in rccl:
+        vals = [_num(v) for k, v in raw.items() if k.endswith("_bus_gbps")]
+        vals = [v for v in vals if v is not None]
+        best_rccl = max(vals) if vals else None
+    if pcie_only:
+        rows.append(_row("GPU fabric", "RCCL collective bus bandwidth", "GB/s", "fabric",
+                         best_rccl, float(spec["pcie_gbps"]),
+                         "Each card has a single PCIe x16 link, which bounds collective bus "
+                         "bandwidth. Switch topology and host-bridge sharing lower it further.",
+                         hint=full_hint))
+        result["scored"] = [r for r in rows if r["status"] in ("PASS", "WARN", "FAIL")]
+        return result
     best_rccl = None
     for raw in rccl:
         vals = [_num(v) for k, v in raw.items() if k.endswith("_bus_gbps")]
