@@ -7,6 +7,12 @@ from html import escape
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from rapido_specs import build_spec_compliance
+except ImportError:
+    build_spec_compliance = None
+
 
 def _render_dict_as_table(data: Dict[str, Any], comparison_data: Optional[Dict[str, Any]] = None) -> str:
     """Render a dictionary as an HTML table, highlighting differences if comparison data provided."""
@@ -637,6 +643,142 @@ def _render_microbench_dashboard(items: List[Any]) -> str:
     )
 
 
+_STATUS_COLORS = {"PASS": "#2e7d32", "WARN": "#f9a825", "FAIL": "#d84315",
+                  "INFO": "#78909c", "NOT RUN": "#9e9e9e", "NO SPEC": "#9e9e9e"}
+_SPEC_GROUPS = ["Compute", "Memory", "Host link", "GPU fabric"]
+
+
+def _fmt_spec_value(value: Optional[float], unit: str) -> str:
+    if value is None:
+        return "-"
+    if unit in ("GPUs", "pairs"):
+        return f"{value:,.0f}"
+    return f"{value:,.1f}" if value < 1000 else f"{value:,.0f}"
+
+
+def _render_spec_chart(rows: List[Dict[str, Any]]) -> str:
+    """Observed vs datasheet as horizontal bars on a common 0-125% of datasheet axis.
+
+    Every row is normalised to its own datasheet value, so TFLOPS, GB/s and link
+    counts can share one axis. The grey track is the datasheet (100%); the dashed
+    ticks are the warn/pass thresholds; the diamond is the CU x clock model peak.
+    """
+    label_w, bar_w, val_w, row_h = 190, 250, 150, 30
+    axis_max = 125.0
+    width = label_w + bar_w + val_w
+    height = len(rows) * row_h + 22
+    scale = bar_w / axis_max
+    parts = [f"<svg class='chart' viewBox='0 0 {width} {height}' width='100%' role='img'>"]
+    for idx, row in enumerate(rows):
+        y = idx * row_h + 4
+        parts.append(f"<text x='0' y='{y + 15}' class='ax'>{escape(row['metric'])}</text>")
+        parts.append(f"<rect class='track' x='{label_w}' y='{y + 3}' width='{100 * scale:.1f}' "
+                     f"height='{row_h - 12}' rx='2'/>")
+        pct, status = row["pct"], row["status"]
+        if pct is None:
+            msg = "no published value" if status == "NO SPEC" else (row["hint"] or "not measured")
+            parts.append(f"<text x='{label_w + 6}' y='{y + 16}' class='ax'>{escape(msg)}</text>")
+            continue
+        color = _STATUS_COLORS[status]
+        w = max(min(pct, axis_max) * scale, 1.0)
+        parts.append(
+            f"<rect x='{label_w}' y='{y + 3}' width='{w:.1f}' height='{row_h - 12}' rx='2' "
+            f"fill='{color}'><title>{escape(row['metric'])}: {pct:.1f}% of datasheet</title></rect>")
+        for t in row["thresholds"] or ():
+            tx = label_w + t * scale
+            parts.append(f"<line class='med' x1='{tx:.1f}' y1='{y}' x2='{tx:.1f}' y2='{y + row_h - 6}' "
+                         f"stroke-width='1' stroke-dasharray='2,2'/>")
+        mp = row["model_peak"]
+        if mp and row["datasheet"]:
+            mx = label_w + min(mp / row["datasheet"] * 100.0, axis_max) * scale
+            parts.append(
+                f"<path d='M{mx:.1f},{y + 1} l4,5 l-4,5 l-4,-5 z' fill='#5c6bc0'>"
+                f"<title>CU x clock model peak: {mp:,.1f} {escape(row['unit'])}</title></path>")
+        parts.append(
+            f"<text x='{label_w + bar_w + 8}' y='{y + 16}' class='val'>"
+            f"{_fmt_spec_value(row['observed'], row['unit'])} / "
+            f"{_fmt_spec_value(row['datasheet'], row['unit'])} ({pct:.0f}%)</text>")
+    ay = len(rows) * row_h + 14
+    for tick in (0, 50, 100):
+        parts.append(f"<text x='{label_w + tick * scale:.1f}' y='{ay}' class='ax' "
+                     f"text-anchor='middle'>{tick}%</text>")
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _render_spec_compliance(gpu_items: List[Any], micro_items: List[Any],
+                            telemetry_items: List[Any]) -> str:
+    """The Spec Compliance tab body: scoreboard, per-group charts and an explained table.
+
+    Returns "" when nothing was measured, so files without benchmarks get no tab.
+    """
+    if build_spec_compliance is None:
+        return ""
+    result = build_spec_compliance(gpu_items, micro_items, telemetry_items)
+    if not result:
+        return ""
+    rows = result["rows"]
+    if not rows:
+        notes = "".join(f"<li>{escape(n)}</li>" for n in result["notes"])
+        return f"<div class='dashboard'><div class='dashboard-header'>Spec Compliance</div>" \
+               f"<div class='uniformity-warn'><ul>{notes}</ul></div></div>"
+    if not any(r["observed"] is not None for r in rows):
+        return ""
+
+    counts: Dict[str, int] = {}
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    scored = sum(counts.get(s, 0) for s in ("PASS", "WARN", "FAIL"))
+    chips = "".join(
+        f"<span class='spec-chip' style='background:{_STATUS_COLORS[s]}'>{counts[s]} {s}</span>"
+        for s in ("PASS", "WARN", "FAIL", "INFO", "NOT RUN", "NO SPEC") if counts.get(s))
+    spec = result["spec"]
+    score = (f"<div class='spec-score'><strong>{counts.get('PASS', 0)} of {scored}</strong> scored checks "
+             f"within expected range of the {escape(result['sku'])} datasheet {chips}</div>")
+
+    panels = []
+    for group in _SPEC_GROUPS:
+        group_rows = [r for r in rows if r["group"] == group]
+        if group_rows:
+            panels.append(f"<div class='panel'><h4>{escape(group)} "
+                          f"<span class='unit'>(observed vs datasheet)</span></h4>"
+                          f"{_render_spec_chart(group_rows)}</div>")
+
+    legend = ("<p class='caption'>Bar = observed as a % of the published datasheet value (grey track "
+              "= 100%). Dashed ticks mark the WARN and PASS thresholds; the diamond marks the "
+              "CU x clock model peak. Observed values are the median across GPUs.</p>")
+
+    table = []
+    for r in rows:
+        worst = ""
+        if r["worst"] is not None and r["observed"] is not None and r["worst"] != r["observed"]:
+            gid = f" (GPU {r['worst_gpu']})" if r["worst_gpu"] is not None else ""
+            worst = f"<br><small>worst {_fmt_spec_value(r['worst'], r['unit'])}{escape(gid)}</small>"
+        pct = f"{r['pct']:.1f}%" if r["pct"] is not None else "-"
+        table.append(
+            f"<tr><td>{escape(r['metric'])}</td>"
+            f"<td>{_fmt_spec_value(r['observed'], r['unit'])} {escape(r['unit'])}{worst}</td>"
+            f"<td>{_fmt_spec_value(r['datasheet'], r['unit'])} {escape(r['unit'])}</td>"
+            f"<td>{pct}</td>"
+            f"<td><span class='spec-chip' style='background:{_STATUS_COLORS[r['status']]}'>"
+            f"{r['status']}</span></td><td>{escape(r['note'])}</td></tr>")
+
+    foot = (f"<p class='caption spec-foot'>Datasheet source: {escape(spec['source'])}. "
+            "Datasheet figures are peak theoretical values; PASS/WARN/FAIL thresholds are "
+            "heuristics for a healthy part (see SPEC_THRESHOLDS in rapido_specs.py), not AMD guarantees."
+            "</p>")
+    return (
+        "<div class='dashboard'>"
+        f"<div class='dashboard-header'>Spec Compliance - {escape(result['sku'])} "
+        f"({escape(spec['hbm_type'])}, {escape(spec['arch'])})</div>"
+        f"{score}<div class='spec-legend'>{legend}</div>"
+        f"<div class='panels'>{''.join(panels)}</div>"
+        "<div class='spec-table-wrap'><table class='info-table spec-table'>"
+        "<tr><th>Metric</th><th>Observed</th><th>Datasheet</th><th>% of spec</th><th>Status</th>"
+        f"<th>Why it differs</th></tr>{''.join(table)}</table></div>{foot}</div>"
+    )
+
+
 def _extract_section_data(data: Dict[str, Any], section: str) -> List[Dict[str, Any]]:
     """Extract data for a specific section (cpu, gpu, network) from the JSON."""
     section_data = data.get(section, {})
@@ -795,6 +937,7 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
     has_health = False
     has_platform = False
     has_microbenchmarks = False
+    has_spec = False
 
     # RAS counters and live telemetry are collected separately but read as one
     # subject, so they share a single "GPU Health" tab.
@@ -832,6 +975,10 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
         microbench1 = _extract_section_data(data1, "microbenchmarks") if data1 else []
         microbench2 = _extract_section_data(data2, "microbenchmarks") if data2 else []
         has_microbenchmarks = bool(microbench1 or microbench2)
+
+        spec1 = _render_spec_compliance(gpu1, microbench1, _extract_section_data(data1, "telemetry")) if data1 else ""
+        spec2 = _render_spec_compliance(gpu2, microbench2, _extract_section_data(data2, "telemetry")) if data2 else ""
+        has_spec = bool(spec1 or spec2)
     else:
         active_data = data1 or data2
         has_cpu = bool(_extract_section_data(active_data, "cpu"))
@@ -842,6 +989,11 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
         has_health = bool(_extract_sections(active_data, health_sections))
         has_platform = bool(_extract_section_data(active_data, "platform"))
         has_microbenchmarks = bool(_extract_section_data(active_data, "microbenchmarks"))
+        spec_single = _render_spec_compliance(
+            _extract_section_data(active_data, "gpu"),
+            _extract_section_data(active_data, "microbenchmarks"),
+            _extract_section_data(active_data, "telemetry"))
+        has_spec = bool(spec_single)
 
     # Determine which tab should be active by default (first available tab)
     first_tab = None
@@ -861,6 +1013,8 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
         first_tab = "platform"
     elif has_microbenchmarks:
         first_tab = "microbenchmarks"
+    elif has_spec:
+        first_tab = "spec-compliance"
 
     # Generate tab content only for sections that have data
     cpu_content = ""
@@ -871,9 +1025,16 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
     health_content = ""
     platform_content = ""
     microbenchmarks_content = ""
-
+    spec_content = ""
 
     if is_comparison:
+        if has_spec:
+            spec_content = (
+                "<div class='comparison-container'>"
+                f"<div class='comparison-column'><h3>File 1</h3>{spec1 or _NO_DASH}</div>"
+                f"<div class='comparison-column'><h3>File 2</h3>{spec2 or _NO_DASH}</div>"
+                "</div>"
+            )
         if has_cpu:
             cpu_content = _render_comparison_section(data1, data2, "cpu", "CPU")
         if has_gpu:
@@ -904,6 +1065,7 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
                 data1, data2, "microbenchmarks", "Microbenchmarks")
     else:
         active_data = data1 or data2
+        spec_content = spec_single
         if has_cpu:
             cpu_content = _render_single_section(active_data, "cpu", "CPU")
         if has_gpu:
@@ -1400,6 +1562,56 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
             stroke: #495057;
         }}
 
+        .chart rect.track {{
+            fill: #eceff1;
+            stroke: #b0bec5;
+            stroke-width: 1;
+        }}
+
+        .spec-score {{
+            padding: 14px 16px 0 16px;
+            font-size: 1rem;
+            color: #343a40;
+        }}
+
+        .spec-chip {{
+            display: inline-block;
+            color: white;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 10px;
+            margin-left: 6px;
+            white-space: nowrap;
+        }}
+
+        .spec-legend {{
+            padding: 4px 16px 0 16px;
+        }}
+
+        .spec-table-wrap {{
+            padding: 0 16px 8px 16px;
+            overflow-x: auto;
+        }}
+
+        .spec-table td small {{
+            color: #6c757d;
+        }}
+
+        .spec-foot {{
+            padding: 0 16px 16px 16px;
+        }}
+
+        body.dark .chart rect.track {{
+            fill: #2a2e36;
+            stroke: #4a505a;
+        }}
+
+        body.dark .spec-score,
+        body.dark .spec-table td small {{
+            color: #c9ccd1;
+        }}
+
         .uniformity-warn {{
             background: #fff4e5;
             border-left: 4px solid #d84315;
@@ -1586,6 +1798,7 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
                 {f'<button class="tab{" active" if first_tab == "bmc" else ""}" onclick="openTab(event, ' + "'bmc'" + ')" draggable="true" data-tab="bmc">BMC</button>' if has_bmc else ''}
                 {f'<button class="tab{" active" if first_tab == "platform" else ""}" onclick="openTab(event, ' + "'platform'" + ')" draggable="true" data-tab="platform">Platform</button>' if has_platform else ''}
                 {f'<button class="tab{" active" if first_tab == "microbenchmarks" else ""}" onclick="openTab(event, ' + "'microbenchmarks'" + ')" draggable="true" data-tab="microbenchmarks">Microbenchmarks</button>' if has_microbenchmarks else ''}
+                {f'<button class="tab{" active" if first_tab == "spec-compliance" else ""}" onclick="openTab(event, ' + "'spec-compliance'" + ')" draggable="true" data-tab="spec-compliance">Spec Compliance</button>' if has_spec else ''}
             </div>
 
             <div class="toolbar">
@@ -1606,6 +1819,7 @@ def generate_comparison_html(file1_path: Optional[Path], file2_path: Optional[Pa
         {f'<div id="bmc" class="tab-content{" active" if first_tab == "bmc" else ""}">{bmc_content}</div>' if has_bmc else ''}
         {f'<div id="platform" class="tab-content{" active" if first_tab == "platform" else ""}">{platform_content}</div>' if has_platform else ''}
         {f'<div id="microbenchmarks" class="tab-content{" active" if first_tab == "microbenchmarks" else ""}">{microbenchmarks_content}</div>' if has_microbenchmarks else ''}
+        {f'<div id="spec-compliance" class="tab-content{" active" if first_tab == "spec-compliance" else ""}">{spec_content}</div>' if has_spec else ''}
     </div>
 
     <button class="back-to-top" id="backToTop" onclick="window.scrollTo({{top: 0, behavior: 'smooth'}})" aria-label="Back to top" title="Back to top">↑</button>
